@@ -165,7 +165,8 @@
         useEffect(() => {
           const poll = setInterval(async () => {
             try {
-              const { data } = await axios.get('/output');
+              // ?key= (a signed-in session) rides along: off this network the log needs it (3.0.28)
+              const { data } = await axios.get('/output' + location.search);
               setLogs([...data]);
               setLive(true);
             } catch {

@@ -6,7 +6,9 @@ import { getWeight } from "../functions/getWeight.js";
 import { addOutput } from "../functions/output.js";
 import { getKeys } from "../functions/user.js";
 import axios from "axios"
-import { hostFor, proxyPost, describeError } from "../functions/proxy.js";
+import { hostFor, cleanHost, proxyPost, describeError } from "../functions/proxy.js";
+import { callerIp, apiCallerAllowed } from "../functions/access.js";
+import crypto from "node:crypto";
 import { createRequire } from 'module';
 import {
     startSpooler, startFtpServer,
@@ -22,19 +24,22 @@ if (_initSettings?.tajima?.ipMap) setMachineIPMap(_initSettings.tajima.ipMap);
 
 const require = createRequire(import.meta.url);
 
+// 3.0.28: only this building's network, Tailscale and the Pythias cloud may call (access.js), and the key is never
+// written to the activity log — the log was public and showed it on every call ("good key: <the key>").
+const sameKey = (a, b) => {
+  const x = Buffer.from(String(a || "")), y = Buffer.from(String(b || ""));
+  return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
+};
 const checkKeys = (req,res,next)=>{
-  let key = req.headers["authorization"];
-  console.log(key, typeof key, req.headers)
-  key = key.split("Bearer")[1].trim()
-  console.log(key)
-  let keys = getKeys();
-  if(key == keys.key){
-    addOutput(`good key: ${key}`)
-    next()
-  }else{
-    addOutput(`bad key: ${key}`)
-    res.send({error:true, msg: "invalid key"})
+  const ip = callerIp(req);
+  if (!apiCallerAllowed(ip, getSettings())) {
+    addOutput(`Refused a request from ${ip} (not this network or the Pythias cloud)`);
+    return res.status(403).send({ error: true, msg: "not allowed from this address" });
   }
+  const key = String(req.headers["authorization"] || "").split("Bearer")[1]?.trim();
+  if (sameKey(key, getKeys()?.key)) return next();
+  addOutput(`Refused a request from ${ip}: wrong API key`);
+  res.send({ error: true, msg: "invalid key" });
 }
 router.post("/dtf", checkKeys, async (req,res)=>{
     const settings = getSettings();
@@ -87,10 +92,10 @@ router.post("/shipping/printers", checkKeys, async (req, res) => {
   console.log(data.type, "type route");
   try{
     addOutput(`print label : ${data.station} ${data.type}`)
-    console.log(`http://${settings.shipping.printers[data.station]}:631/ipp/port1`)
+    const ippHost = hostFor(settings.shipping?.printers, data.station, "shipping station");
     let resp = await print({
       label: data.label,
-      printer: `http://${settings.shipping.printers[data.station]}:631/ipp/port1`,
+      printer: `http://${ippHost}:631/ipp/port1`,
       type: data.type,
     });
     console.log(resp, "route");
@@ -116,12 +121,13 @@ router.post("/shipping/cpu", checkKeys, async (req, res) => {
 router.get("/shipping/scales", checkKeys, async (req, res) => {
   const settings = getSettings();
   const station = req.query.station ?? "station1";
-  const ip = settings.shipping.scales?.[station];
+  let ip = settings.shipping?.scales?.[station];
   if (!ip) {
     addOutput(`scale error: no IP configured for ${station}`);
     return res.send({ error: true, msg: `No scale IP configured for station "${station}"` });
   }
   try {
+    ip = cleanHost(ip, `the scale for "${station}"`);
     // Try file writer first (port 3500) with a short timeout, fall back to Raspberry Pi (port 3003)
     let resp;
     try {
@@ -187,7 +193,7 @@ router.post("/print-picklist", checkKeys, async (req, res) => {
   }
   try {
     addOutput(`print picklist → printer: ${data.printer} (${printerHost})`);
-    const resp = await axios.post(`http://${printerHost}:3500/print-picklist`, data);
+    const resp = await axios.post(`http://${cleanHost(printerHost, `picklist printer "${data.printer}"`)}:3500/print-picklist`, data);
     return res.send(resp.data);
   } catch (e) {
     addOutput(`error printing picklist: ${data.printer} — ${e.message}`);

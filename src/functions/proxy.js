@@ -20,7 +20,17 @@ export function hostFor(map, key, label) {
         const known = Object.keys(map ?? {}).join(", ") || "none";
         throw new Error(`No IP is set for ${label} "${key}". Add it under Settings on this server. Configured: ${known}.`);
     }
-    return host;
+    return cleanHost(host, `${label} "${key}"`);
+}
+
+// An address in Settings must be just an IP or host name, with a port if needed (192.168.1.22 · 192.168.1.22:3500 ·
+// station4.local). 3.0.28: on 2026-11-30 someone saved "192.168.1.22:3600/api/software/update-status#" — the "#" cut off
+// the :3500 this server adds, so it fetched any path on any machine in the building. Anything else is refused here.
+const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})(?::\d{1,5})?$/;
+export function cleanHost(value, label = "this device") {
+    const v = String(value ?? "").trim();
+    if (!HOST.test(v)) throw new Error(`The address saved for ${label} isn't a plain IP or host name: "${v.slice(0, 80)}". Fix it under Settings on this server (just the IP, e.g. 192.168.1.22).`);
+    return v;
 }
 
 /** Turn an axios failure into a sentence someone on the floor can act on. */

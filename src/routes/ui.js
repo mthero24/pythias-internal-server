@@ -5,7 +5,9 @@ import {getOutput} from "../functions/output.js"
 import path from "node:path";
 import {getSettings, updateSettings, updateSettingsSection, listBackups, countAddresses} from "../functions/settings.js"
 import fs from "fs";
-import { getKeys, login, newUser, checkIfUsers, generateApiKey } from "../functions/user.js";
+import { getKeys, login, newUser, checkIfUsers, generateApiKey, listUsers, removeUser } from "../functions/user.js";
+import { callerIp, isLocal, loginLocked, noteLogin } from "../functions/access.js";
+import { addOutput } from "../functions/output.js";
 import { setMachineIPMap } from "../functions/tajimaSpooler.js";
 /* 
     {
@@ -22,9 +24,14 @@ setInterval(()=>{
 // get routes
 
 
+// 3.0.28: the activity log (this page + /output) needs a login unless the caller is on this building's network — it
+// was public and showed the API key on every print call.
+const localOrSignedIn = (req) => isLocal(callerIp(req)) || signedIn(req);
+
 router.get("/", async (req,res)=>{
+    if (!localOrSignedIn(req)) return res.redirect("/login");
     res.render("index", { output: getOutput(), key: req.query.key });
-      
+
 })
 router.get("/settings", async (req,res)=>{ 
     if (!req.query.key || !activeKeys.filter(k=> k.key == req.query.key)[0]) return res.redirect("/login");
@@ -60,11 +67,13 @@ router.get("/logout", (req,res)=>{
 
 // post routes
 
-const signedIn = (req) => {
-    const key = activeKeys.filter((k) => k.key == (req.body?.key ?? req.query?.key))[0];
+function signedIn(req) {
+    const given = req.body?.key ?? req.query?.key;
+    if (!given) return false;   // a request with no key never matches (a bad sign-up used to leave a key-less entry)
+    const key = activeKeys.filter((k) => k.key && k.key == given)[0];
     if (key) key.lastUsed = Date.now();
     return !!key;
-};
+}
 
 // Whole-settings save (older pages). Refused when it would wipe most of the saved addresses (see settings.js).
 router.post("/update-settings", async (req,res)=>{
@@ -108,18 +117,44 @@ router.post("/restore-settings", async (req,res)=>{
     res.send({ error: false, settings: result.useSettings })
 })
 router.post("/login", async (req, res) => {
-    // verify user
+    const ip = callerIp(req);
+    if (loginLocked(ip)) return res.send({ error: true, msg: "Too many wrong passwords — try again in 15 minutes." });
     let resp = await login(req.body.userName, req.body.password)
-    if(!resp.error) activeKeys.push({key: resp.key, lastUsed: Date.now()})
-    //login
+    noteLogin(ip, !resp.error);
+    if (!resp.error) { activeKeys.push({key: resp.key, lastUsed: Date.now()}); addOutput(`Signed in: ${req.body.userName} from ${ip}`); }
+    else addOutput(`Wrong password for "${String(req.body.userName || "").slice(0, 40)}" from ${ip}`);
     res.send(resp);
 });
+// 3.0.28: an account can only be created while there are none (first-time setup). It used to be open to anyone, at
+// any time — that's how someone outside got into Premier's settings. Further accounts: Account page → Add an account.
 router.post("/register", async (req, res) => {
-  // verify user
-  let resp = newUser(req.body.userName, req.body.password);
-  if (!resp.error) activeKeys.push({ key: resp.key, lastUsed: Date.now() });
-  //login
-  res.send(resp);
+  if (checkIfUsers()) {
+    addOutput(`Refused a new-account request from ${callerIp(req)} (accounts already exist)`);
+    return res.send({ error: true, msg: "This server already has an account. Sign in, then add people on the Account page." });
+  }
+  const resp = await newUser(req.body.userName, req.body.password);
+  if (resp.error) return res.send(resp);
+  const signin = await login(req.body.userName, req.body.password);
+  if (!signin.error) activeKeys.push({ key: signin.key, lastUsed: Date.now() });
+  addOutput(`First account created: ${req.body.userName} from ${callerIp(req)}`);
+  res.send(signin);
+});
+// Accounts (3.0.28): see who can sign in, add someone, remove someone (never the last account).
+router.get("/accounts", (req, res) => {
+  if (!signedIn(req)) return res.send({ error: true, msg: "invalid key" });
+  res.send({ error: false, accounts: listUsers() });
+});
+router.post("/add-account", async (req, res) => {
+  if (!signedIn(req)) return res.send({ error: true, msg: "invalid key" });
+  const resp = await newUser(req.body.userName, req.body.password);
+  if (!resp.error) addOutput(`Account added: ${req.body.userName}`);
+  res.send(resp.error ? resp : { error: false, accounts: listUsers() });
+});
+router.post("/remove-account", (req, res) => {
+  if (!signedIn(req)) return res.send({ error: true, msg: "invalid key" });
+  const resp = removeUser(req.body.userName);
+  if (!resp.error) addOutput(`Account removed: ${req.body.userName}`);
+  res.send(resp.error ? resp : { error: false, accounts: listUsers() });
 });
 
 router.post("/generate-api-key", async (req,res)=>{
@@ -132,6 +167,7 @@ router.post("/generate-api-key", async (req,res)=>{
 
 // auto data pulls
 router.get("/output", (req, res) => {
+  if (!localOrSignedIn(req)) return res.status(401).send({ error: true, msg: "sign in to see the activity log" });
   res.send(getOutput());
 });
 export default router

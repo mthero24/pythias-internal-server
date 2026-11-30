@@ -29,7 +29,62 @@
         Divider, CircularProgress, Dialog, DialogTitle, DialogContent,
         DialogContentText, DialogActions,
       } = MaterialUI;
-      const { useState } = React;
+      const { useState, useEffect } = React;
+
+      // Accounts (3.0.28): who can sign in to this server — add someone, remove someone you don't recognise.
+      function AccountsCard({ showToast }) {
+        const [accounts, setAccounts] = useState([]);
+        const [name, setName] = useState('');
+        const [pass, setPass] = useState('');
+        const k = encodeURIComponent(window._accountKey);
+        const load = async () => {
+          try {
+            const { data } = await axios.get('/accounts?key=' + k);
+            if (data.error) { if (data.msg === 'invalid key') location.href = '/login'; return; }
+            setAccounts(data.accounts || []);
+          } catch { showToast('Could not load the accounts', 'error'); }
+        };
+        useEffect(() => { load(); }, []);
+        const add = async () => {
+          const { data } = await axios.post('/add-account', { key: window._accountKey, userName: name, password: pass });
+          if (data.error) return showToast(data.msg, 'error');
+          setAccounts(data.accounts); setName(''); setPass(''); showToast('Account added');
+        };
+        const remove = async (u) => {
+          if (!window.confirm(`Remove the account "${u}"? They won't be able to sign in any more.`)) return;
+          const { data } = await axios.post('/remove-account', { key: window._accountKey, userName: u });
+          if (data.error) return showToast(data.msg, 'error');
+          setAccounts(data.accounts); showToast('Account removed');
+        };
+        return (
+          <Card sx={{ bgcolor: '#1a1a1a', border: '1px solid #2a2a2a', mt: 3 }}>
+            <CardContent sx={{ p: 3 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1 }}>
+                <i className="fa-solid fa-users" style={{ color: '#fedd94', fontSize: '1rem' }} />
+                <Typography variant="subtitle1" sx={{ fontWeight: 600, color: '#f0f0f0' }}>Accounts</Typography>
+              </Box>
+              <Typography variant="body2" sx={{ color: '#aaa', mb: 2 }}>
+                Everyone who can sign in to this server. Remove any you don't recognise.
+              </Typography>
+              {accounts.map((a) => (
+                <Box key={a.username} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', py: 1, borderTop: '1px solid #2a2a2a' }}>
+                  <Box>
+                    <Typography sx={{ color: '#f0f0f0', fontWeight: 500 }}>{a.username}</Typography>
+                    <Typography variant="caption" sx={{ color: '#777' }}>{a.createdAt ? 'Added ' + new Date(a.createdAt).toLocaleString() : 'Added before 3.0.28 (date not recorded)'}</Typography>
+                  </Box>
+                  <Button size="small" onClick={() => remove(a.username)} sx={{ color: '#f48a8a' }}>Remove</Button>
+                </Box>
+              ))}
+              <Divider sx={{ my: 2, borderColor: '#2a2a2a' }} />
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                <TextField size="small" label="User name" value={name} onChange={(e) => setName(e.target.value)} sx={{ flex: '1 1 140px' }} />
+                <TextField size="small" label="Password (8+ characters)" type="password" value={pass} onChange={(e) => setPass(e.target.value)} sx={{ flex: '1 1 180px' }} />
+                <Button variant="outlined" onClick={add} disabled={!name || pass.length < 8} sx={{ borderColor: '#fedd94', color: '#fedd94' }}>Add an account</Button>
+              </Box>
+            </CardContent>
+          </Card>
+        );
+      }
 
       const theme = createTheme({
         palette: {
@@ -156,6 +211,7 @@
                     </Button>
                   </CardContent>
                 </Card>
+                <AccountsCard showToast={showToast} />
               </Box>
             </Box>
 
