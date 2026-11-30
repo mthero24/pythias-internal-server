@@ -7,7 +7,8 @@ module.exports = {
     asar: true,
     tmpdir: 'C:\\forge-tmp\\internal-server',
     icon: path.join(__dirname, "./src/public/pythias-logo-new-gold-black-bg.ico"),
-    ignore: [/\.d\.ts$/, /\.d\.ts\.map$/, /\.map\.js$/, /node_modules\/.cache/, /node_modules\/@ampproject/],
+    // ^/.env*: the build machine's secrets (GITHUB_TOKEN for publishing) must never ship inside the app - releases are public.
+    ignore: [/\.d\.ts$/, /\.d\.ts\.map$/, /\.map\.js$/, /node_modules\/.cache/, /node_modules\/@ampproject/, /^\/\.env/],
   },
   rebuildConfig: {},
   makers: [

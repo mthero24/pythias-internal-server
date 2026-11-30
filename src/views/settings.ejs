@@ -225,6 +225,56 @@
         );
       }
 
+      // Saved copies of these settings: one before every change and one each time the server starts (newest 30).
+      // Restoring puts every address back as it was in that copy.
+      function BackupsSection({ onRestored, onError }) {
+        const [list, setList] = useState(null);
+        const [busy, setBusy] = useState('');
+        const load = useCallback(async () => {
+          try {
+            const { data } = await axios.get('/settings-backups', { params: { key: window._settingsKey } });
+            if (data.error) return onError(data.msg || 'Could not load backups');
+            setList(data);
+          } catch { onError('Could not reach server'); }
+        }, []);
+        React.useEffect(() => { load(); }, [load]);
+        const restore = async (file) => {
+          if (!window.confirm('Put every address back the way it was in this copy?')) return;
+          setBusy(file);
+          try {
+            const { data } = await axios.post('/restore-settings', { file, key: window._settingsKey });
+            if (data.error) onError(data.msg || 'Restore failed');
+            else { onRestored(data.settings); load(); }
+          } catch { onError('Could not reach server'); }
+          finally { setBusy(''); }
+        };
+        const when = (d) => new Date(d).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        return (
+          <Card sx={{ bgcolor: '#1a1a1a', border: '1px solid #2a2a2a', height: '100%' }}>
+            <CardHeader
+              avatar={<i className="fa-solid fa-clock-rotate-left" style={{ color: '#fedd94', fontSize: '1rem', width: 20, textAlign: 'center' }} />}
+              title={<Typography variant="subtitle1" sx={{ fontWeight: 600, color: '#f0f0f0' }}>Backups</Typography>}
+              subheader={<Typography variant="caption" sx={{ color: '#777' }}>{list ? `${list.current} addresses saved now` : 'Loading…'}</Typography>}
+              sx={{ pb: 0, borderBottom: '1px solid #2a2a2a' }}
+            />
+            <CardContent sx={{ pt: 1.5, maxHeight: 280, overflowY: 'auto' }}>
+              {list && list.backups.length === 0 && (
+                <Typography variant="caption" sx={{ color: '#444', display: 'block', textAlign: 'center', py: 1 }}>No backups yet</Typography>
+              )}
+              {list && list.backups.map((b) => (
+                <Box key={b.file} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 0.75 }}>
+                  <Typography variant="body2" sx={{ color: '#ccc' }}>{when(b.at)} · {b.addresses} addresses</Typography>
+                  <Button size="small" variant="outlined" disabled={!!busy || b.addresses === 0} onClick={() => restore(b.file)}
+                    sx={{ borderColor: '#fedd9460', color: '#fedd94', minWidth: 80 }}>
+                    {busy === b.file ? 'Restoring…' : 'Restore'}
+                  </Button>
+                </Box>
+              ))}
+            </CardContent>
+          </Card>
+        );
+      }
+
       function SettingsPage() {
         const [settings, setSettings] = useState(window._settings);
         const [saving, setSaving] = useState(false);
@@ -232,14 +282,17 @@
 
         const showToast = (msg, severity = 'success') => setToast({ open: true, msg, severity });
 
-        const saveToServer = useCallback(async (newSettings) => {
+        // Saves ONE section into the server's current settings (never the whole page's copy — a page opened before
+        // someone else's change used to overwrite it), then shows what the server now holds.
+        const saveToServer = useCallback(async (sectionPath, value) => {
           setSaving(true);
           try {
-            const { data } = await axios.post('/update-settings', { settings: newSettings, key: window._settingsKey });
+            const { data } = await axios.post('/update-settings-section', { section: sectionPath, value, key: window._settingsKey });
             if (data.error) {
               showToast(data.msg || 'Save failed', 'error');
               if (data.msg === 'invalid key') location.href = '/login';
             } else {
+              if (data.settings) setSettings(data.settings);
               showToast('Settings saved');
             }
           } catch {
@@ -252,24 +305,23 @@
         const handleAdd = (section, ip) => {
           const current = getAtPath(settings, section.path);
           const key = nextKey(section.prefix, Object.keys(current));
-          const updated = setAtPath(settings, section.path, { ...current, [key]: ip });
-          setSettings(updated);
-          saveToServer(updated);
+          const value = { ...current, [key]: ip };
+          setSettings(setAtPath(settings, section.path, value));
+          saveToServer(section.path, value);
         };
 
         const handleEdit = (section, entryKey, newIp) => {
           const current = getAtPath(settings, section.path);
-          const updated = setAtPath(settings, section.path, { ...current, [entryKey]: newIp });
-          setSettings(updated);
-          saveToServer(updated);
+          const value = { ...current, [entryKey]: newIp };
+          setSettings(setAtPath(settings, section.path, value));
+          saveToServer(section.path, value);
         };
 
         const handleDelete = (section, entryKey) => {
-          const current = { ...getAtPath(settings, section.path) };
-          delete current[entryKey];
-          const updated = setAtPath(settings, section.path, current);
-          setSettings(updated);
-          saveToServer(updated);
+          const value = { ...getAtPath(settings, section.path) };
+          delete value[entryKey];
+          setSettings(setAtPath(settings, section.path, value));
+          saveToServer(section.path, value);
         };
 
         return (
@@ -305,11 +357,13 @@
                   <DigitalLineSection
                     values={settings.synergy || { host: 'localhost', port: '8001' }}
                     onChange={(val) => {
-                      const updated = setAtPath(settings, ['synergy'], val);
-                      setSettings(updated);
-                      saveToServer(updated);
+                      setSettings(setAtPath(settings, ['synergy'], val));
+                      saveToServer(['synergy'], val);
                     }}
                   />
+                </Grid>
+                <Grid item xs={12} sm={6} lg={4}>
+                  <BackupsSection onRestored={(s) => { setSettings(s); showToast('Settings restored'); }} onError={(m) => showToast(m, 'error')} />
                 </Grid>
               </Grid>
             </Box>
